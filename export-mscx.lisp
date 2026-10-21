@@ -809,19 +809,38 @@ Only basic chord/note content is preserved."
           (format nil "<fractions>~A</fractions>" (ratio->mscx-fraction-string delta))
           "</location>")))
 
+(defun mscx-anchored-staff-descriptions-at (offset)
+  "Pending staff instructions at exactly this event, for conflict checking."
+  (loop for extra in *mscx-expression-pending*
+        for anchor = (om::mscx-expression-anchor extra)
+        when (and (eq (om::mscx-expression-placement extra) :staff)
+                  (= (getf anchor :measure) *mscx-current-measure-index*)
+                  (= (getf anchor :offset) offset))
+          append (extra-expressions extra *mscx-expression-voice*)))
+
 (defun mscx-anchored-staff-as-mscx (offset &optional all-in-measure)
   "Replay imported staff annotations at their exact rational time anchors.
 LOCATION restores the musical cursor after each annotation; it adds no rest."
   (let ((selected
-          (remove-if-not
-           (lambda (extra)
-             (let ((anchor (om::mscx-expression-anchor extra)))
-               (and (eq (om::mscx-expression-placement extra) :staff)
-                    (= (getf anchor :measure) *mscx-current-measure-index*)
-                    (or all-in-measure (<= (getf anchor :offset) offset)))))
-           *mscx-expression-pending*)))
+          (remove-if-not (lambda (extra)
+			   (let ((anchor (om::mscx-expression-anchor extra)))
+			     (and (eq (om::mscx-expression-placement extra) :staff)
+				  (= (getf anchor :measure) *mscx-current-measure-index*)
+				  (or all-in-measure (<= (getf anchor :offset) offset)))))
+			 *mscx-expression-pending*)))
+    
+    ;; Anchored instructions also use the single staff/tick playback slot.
+    ;; Preserve raw-only source groups, but reject contradictory new intent.
+    (dolist (anchor-offset (remove-duplicates (mapcar (lambda (extra)
+							(getf (om::mscx-expression-anchor extra) :offset))
+						      selected)
+					      :test #'=))
+      (validate-expression-staff-techniques (mscx-anchored-staff-descriptions-at anchor-offset)
+					    *mscx-expression-context*))
+    
     (setf *mscx-expression-pending*
-          (remove-if (lambda (extra) (member extra selected :test #'eq)) *mscx-expression-pending*))
+          (remove-if (lambda (extra) (member extra selected :test #'eq))
+		     *mscx-expression-pending*))
     (loop for extra in selected
           for delta = (- (getf (om::mscx-expression-anchor extra) :offset) offset)
           append (append (mscx-expression-location delta)
@@ -871,15 +890,25 @@ Any remaining record makes export fail explicitly instead of dropping XML."
             (denom (om::find-denom num durtot))
             (actual (if (listp denom) (car denom) num))
             (normal (if (listp denom) (cadr denom) denom))
-            (*mscx-expression-time-scale*
-              (* *mscx-expression-time-scale*
-                 (if (om::get-group-ratio self) (/ normal actual) 1))))
+            (*mscx-expression-time-scale* (* *mscx-expression-time-scale*
+					     (if (om::get-group-ratio self) (/ normal actual) 1))))
        (call-next-method)))
-    ((or (typep self 'om::chord) (typep self 'om::rest))
+    ((or (typep self 'om::chord)
+	 (typep self 'om::rest))
      (let ((*mscx-expression-context*
              (or *mscx-expression-context* (make-expression-context :instrument-mappings :notation-only))))
-       (prog1 (append (mscx-anchored-staff-as-mscx *mscx-expression-cursor*)
-                      (call-next-method))
+       
+       ;; Validate before consuming the anchored stream: an imported ordinary
+       ;; flag at this exact tick would override newly generated harmonics.
+       (let ((anchored (mscx-anchored-staff-descriptions-at *mscx-expression-cursor*)))
+	 (when anchored (validate-expression-staff-techniques
+			 (append anchored
+				 (chord-expression-descriptions self))
+			 *mscx-expression-context*)))
+       
+       (prog1
+	   (append (mscx-anchored-staff-as-mscx *mscx-expression-cursor*)
+                   (call-next-method))
          (incf *mscx-expression-cursor*
                (* (if (listp free) (car free) free) *mscx-expression-time-scale*)))))
     (t (call-next-method))))

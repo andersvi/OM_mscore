@@ -118,14 +118,18 @@
 (defun rule-prop (rule key)
   (getf (cdr rule) key))
 
-(defun play-tech-annotation-as-mscx (text &optional play-tech-type)
-  (append
-   (list "<PlayTechAnnotation>")
-   (when play-tech-type
-     (list (format nil "<playTechType>~A</playTechType>"
-                   (mscx-expression-xml-escape play-tech-type))))
-   (list (format nil "<text>~A</text>" (mscx-expression-xml-escape text))
-         "</PlayTechAnnotation>")))
+
+(defun play-tech-annotation-as-mscx
+    (text &optional play-tech-type &key (visible t))
+  "Generic MuseScore technique; PLAY-TECH-TYPE is not a SoundFlag ID."
+  (append (list "<PlayTechAnnotation>")
+	  (when play-tech-type
+	    (list (format nil "<playTechType>~A</playTechType>" (mscx-expression-xml-escape play-tech-type))))
+	  (unless visible
+	    (list "<visible>0</visible>"))
+	  (list (format nil "<text>~A</text>" (mscx-expression-xml-escape text))
+		"</PlayTechAnnotation>")))
+
 
 (defun staff-text-as-mscx (text)
   (list "<StaffText>"
@@ -837,8 +841,13 @@ Do not modify the supplied plist; explicit :TEXT retains its value."
    (mapping :initarg :mapping :reader expression-context-mapping)
    (instrument :initarg :instrument :initform nil :reader expression-context-instrument)
    (current-technique :initform :unset :accessor expression-context-current-technique)
-   (current-notation-technique :initform :unset
-                             :accessor expression-context-current-notation-technique)))
+   ;; MuseScore maintains a separate generic-technique map. A SoundFlag does
+   ;; not generally replace it; only ordinary_technique clears both routes.
+   (current-play-tech-type :initform "natural" :accessor expression-context-current-play-tech-type)
+   ;; Raw annotations can share a tick or carry wider staff scope. Preserve
+   ;; them, and re-establish both states at the next generated instruction.
+   (raw-technique-p :initform nil :accessor expression-context-raw-technique-p)
+   (current-notation-technique :initform :unset :accessor expression-context-current-notation-technique)))
 
 (defun make-expression-context (&key (instrument-mappings nil mappings-p)
                                      (profile nil profile-p) instrument)
@@ -848,6 +857,16 @@ Do not modify the supplied plist; explicit :TEXT retains its value."
     (make-instance 'expression-context :family family
                    :mapping (find-instrument-mapping family instrument)
                    :instrument instrument)))
+
+(defun expression-reset-generic-technique (context)
+  "Clear both MuseScore technique routes without emitting an ordinary flag.
+Use before a new generic technique: a same-tick ordinary SoundFlag would
+otherwise override it. MuseScore processes generic annotations in order,
+then SoundFlags (v4.7.5 playbackcontext.cpp)."
+  (setf (expression-context-current-play-tech-type context) "natural"
+        (expression-context-current-technique context) "ordinary_technique"
+        (expression-context-raw-technique-p context) nil)
+  (play-tech-annotation-as-mscx "ord." "natural" :visible nil))
 
 (defgeneric expression-playback (mapping expression context)
   (:documentation "Return playback XML and MAPPED-P, and update CONTEXT.
@@ -861,29 +880,100 @@ Never invent an ID: unsupported expressions retain their notation."))
   nil)
 
 (defmethod expression-playback ((mapping instrument-mapping) expression context)
-  (when (and (eq (getf expression :role) :technique) (getf expression :value))
+  (when (and (eq (getf expression :role) :technique)
+             (getf expression :value))
     (let* ((*mscx-expression-context* context)
            (family (expression-context-family context))
            (value (canonical-expression-value (getf expression :value)))
            (id (instrument-playing-technique family mapping value))
-           (current (expression-context-current-technique context))
+           (type (instrument-play-tech-type family mapping value))
+	   (current (expression-context-current-technique context))
+           (generic (expression-context-current-play-tech-type context))
+           (raw-state (expression-context-raw-technique-p context))
            (ordinary-value (instrument-ordinary-value family mapping))
            (ordinary (instrument-playing-technique family mapping ordinary-value)))
       (cond
+        (type
+         ;; Generic harmonics alone would leave an earlier pizzicato (etc.)
+         ;; SoundFlag active. Natural clears that flag before the new type.
+         (let ((reset
+                 (when (and (not (member type '("natural" "open") :test #'equal))
+                            (or raw-state
+                                (and (stringp current)
+                                     (not (equal current "ordinary_technique")))))
+                   (expression-reset-generic-technique context))))
+           (values
+            (append reset
+                    (when (or raw-state
+                              (not (equal type (expression-context-current-play-tech-type context)))
+                              (and (member type '("natural" "open") :test #'equal)
+                                   (stringp current)
+                                   (not (equal current "ordinary_technique"))))
+                      (setf
+		       (expression-context-current-play-tech-type context) type
+		       (expression-context-raw-technique-p context) nil)
+                      (when (member type '("natural" "open") :test #'equal)
+                        (setf (expression-context-current-technique context) "ordinary_technique"))
+                      (play-tech-annotation-as-mscx (expression-text expression) type)))
+            t)))
+
         (id
-         (values
-          (unless (equal current id)
-            (setf (expression-context-current-technique context) id)
-            (staff-text-sound-flag-as-mscx
-             (or (getf expression :text) (expression-technique-text value)
-                 (string-downcase (princ-to-string value))) id)) t))
+         (let ((reset
+                 (when (and (or raw-state
+                                (not (equal generic "natural")))
+                            (not (equal id "ordinary_technique")))
+                   (expression-reset-generic-technique context))))
+           (values
+            (append reset
+                    (when (or raw-state
+                              (not (equal
+                                    (expression-context-current-technique
+                                     context)
+                                    id))
+                              (and (equal id "ordinary_technique")
+                                   (not (equal generic "natural"))))
+                      (setf
+                       (expression-context-current-technique context) id
+                       (expression-context-raw-technique-p context) nil)
+                      (when (equal id "ordinary_technique")
+                        (setf (expression-context-current-play-tech-type
+                               context)
+                              "natural"))
+                      (staff-text-sound-flag-as-mscx
+                       (expression-text expression) id)))
+            t)))
+
         ;; Reset only through this instrument's configured ordinary term.
         ;; Its visible label may be "open", "ordinary", "arco", etc.
-        ((and ordinary (stringp current) (not (string= current ordinary)))
-         (setf (expression-context-current-technique context) ordinary)
-         (values (staff-text-sound-flag-as-mscx
-                  (or (getf (instrument-term family mapping ordinary-value) :text)
-                      (string-downcase (princ-to-string ordinary-value))) ordinary) nil))))))
+        ((and ordinary
+              (or raw-state
+                  (and (stringp current)
+                       (not (equal current ordinary)))
+                  (not (equal generic "natural"))))
+         (let ((reset
+                 (when (and (or raw-state
+                                (not (equal generic "natural")))
+                            (not (equal ordinary "ordinary_technique")))
+                   (expression-reset-generic-technique context))))
+           (setf (expression-context-current-technique context) ordinary
+                 (expression-context-raw-technique-p context) nil)
+           (when (equal ordinary "ordinary_technique")
+             (setf (expression-context-current-play-tech-type context)
+                   "natural"))
+           (values
+            (append reset
+                    (staff-text-sound-flag-as-mscx
+                     (or (getf (instrument-term
+                                family mapping ordinary-value)
+                               :text)
+                         (string-downcase
+                          (princ-to-string ordinary-value)))
+                     ordinary))
+            nil)))
+
+        ((or raw-state (not (equal generic "natural")))
+         (values (expression-reset-generic-technique context)
+                 nil))))))
 
 ;;; ----------------------------------------------------------------------
 ;;; Lossless XML payload serializer and conservative reverse descriptions.
@@ -944,10 +1034,79 @@ Returns a one-element list, compatible with the existing exporter XML lists."
                     (t (write-string (mscx-expression-xml-escape item) out)))))
          (emit node))))))
 
+(defun expression-sound-flag (node)
+  (if (string= (or (mscx-expression-node-name node) "") "SoundFlag")
+      node
+      (mscx-expression-node-child node "SoundFlag")))
+
 (defun expression-playing-technique (node)
-  (let ((flag (if (string= (or (mscx-expression-node-name node) "") "SoundFlag")
-                  node (mscx-expression-node-child node "SoundFlag"))))
+  (let ((flag (expression-sound-flag node)))
     (and flag (mscx-expression-child-text flag "playingTechnique"))))
+
+(defun expression-play-tech-type (node)
+  (when (equal (mscx-expression-node-name node) "PlayTechAnnotation")
+    ;; MuseScore omits this property when it equals the default Natural.
+    (or (mscx-expression-child-text node "playTechType")
+        "natural")))
+
+(defun expression-node-play-enabled-p (node)
+  (not (member (mscx-expression-child-text node "play") '("0" "false") :test #'equalp)))
+
+(defun expression-observe-raw-technique (node context)
+  "Track active imported instructions while leaving their XML untouched."
+  (let* ((flag (expression-sound-flag node))
+         (type (expression-play-tech-type node)))
+
+    (when (and flag
+               (expression-node-play-enabled-p flag))
+      (let ((id (expression-playing-technique node)))
+        (when (and id (plusp (length id)))
+          (setf (expression-context-current-technique context) id)
+          (when (equal id "ordinary_technique")
+            (setf (expression-context-current-play-tech-type context) "natural"))))
+      ;; A preset-only flag also invalidates the generated notation cache.
+      (setf (expression-context-current-notation-technique context) :unset
+	    (expression-context-raw-technique-p context) t))
+
+    (when (and type
+               (not (equal type "undefined"))
+               (expression-node-play-enabled-p node))
+      (setf (expression-context-current-play-tech-type context) type
+            (expression-context-current-notation-technique context) :unset
+            (expression-context-raw-technique-p context) t)
+
+      (when (member type '("natural" "open") :test #'equal)
+        (setf (expression-context-current-technique context) "ordinary_technique")))))
+
+(defun expression-value-from-play-tech-type
+    (type &optional instrument-mappings)
+  "Recognize generic types separately from sampler SoundFlag strings."
+  (when type
+    (if (equal type "natural")
+        :ordinary
+        (let ((values nil))
+          (labels
+              ((collect-family (family)
+                 (dolist
+                     (mapping
+                      (cons (muse-sounds-family-default-instrument family)
+                            (muse-sounds-family-instruments family)))
+                   (dolist (entry (instrument-vocabulary family mapping))
+                     (when (equal type
+                                  (getf (cdr entry) :play-tech-type))
+                       (pushnew (car entry) values))))))
+            (if instrument-mappings
+                (let ((family
+                        (resolve-instrument-mappings instrument-mappings)))
+                  (when family
+                    (collect-family family)))
+                (maphash
+                 (lambda (name family)
+                   (declare (ignore name))
+                   (collect-family family))
+                 *mscx-muse-sounds-families*)))
+          (when (= (length values) 1)
+            (car values))))))
 
 (defun expression-value-from-playing-technique (id &optional instrument-mappings)
   "Recognize an ID only when the selected/registered vocabularies agree.
@@ -991,9 +1150,13 @@ Unknown or richer data stays raw. No reverse guess of an OM char/font code."
          (text (mscx-expression-child-text node "text"))
          (subtype (mscx-expression-child-text node "subtype"))
          (interval (mscx-expression-child-text node "intervalAbove"))
-         (id (expression-playing-technique node))
-         (technique (expression-value-from-playing-technique id instrument-mappings))
-         (notation (and subtype
+         
+	 (id (expression-playing-technique node))
+	 (type (expression-play-tech-type node))
+	 (technique (or (expression-value-from-playing-technique id instrument-mappings)
+			(expression-value-from-play-tech-type type instrument-mappings)))
+
+	 (notation (and subtype
                         (find-if
                          (lambda (entry)
                            (and (string= (getf (cdr entry) :tag) (or name ""))
@@ -1011,10 +1174,15 @@ Unknown or richer data stays raw. No reverse guess of an OM char/font code."
        (list :role :technique :value technique :text (or text (expression-technique-text technique))
              :raw-node node :placement (expression-placement-key placement)))
       ((member name '("StaffText" "SystemText" "PlayTechAnnotation") :test #'equal)
-       ;; Plain imported text has no new playback semantics, even if it reads
-       ;; "pizzicato". Preserve exactly the original lack of a SoundFlag.
-       (list :role (if id :raw :text) :value nil :text (or text "")
-             :raw-node node :placement (expression-placement-key placement)))
+
+       ;; Plain imported StaffText stays plain. Unrecognized generic types
+       ;; and flag IDs remain raw active instructions, never guessed text.
+       (list :role (if (or id type) :raw :text)
+	     :value nil
+	     :text (or text "")
+	     :raw-node node
+	     :placement (expression-placement-key placement)))
+      
       (notation
        (list :role (cond ((string= name "Ornament") :ornament)
                          ((string= name "TremoloSingleChord") :tremolo)
@@ -1099,28 +1267,24 @@ Only local attack signs/ornaments default to attack-only."
          (rule (expression-local-rule expression)))
     (when (eq placement (expression-effective-placement expression))
       (cond
-        (raw
-         ;; Keep explicit repeated source marks and every unknown XML child.
-         ;; Observe their ID so a following semantic unknown can reset safely.
-         (let ((id (expression-playing-technique raw)))
-           (when id
-             (setf (expression-context-current-technique context) id
-                   ;; A raw source flag may have changed persistent playback
-                   ;; after the last generated intent (e.g. pizz -> raw arco).
-                   ;; Re-evaluate the next explicit intent against that state.
-                   (expression-context-current-notation-technique context) :unset)))
-         (mscx-expression-node-as-xml raw))
-        ((and continuation-p (expression-attack-only-p expression)) nil)
-        ((eq role :technique)
+
+	(raw
+	 ;; Preserve every raw child, but observe BOTH playback mechanisms.
+	 (expression-observe-raw-technique raw context)
+	 (mscx-expression-node-as-xml raw))
+        
+	((and continuation-p (expression-attack-only-p expression)) nil)
+        
+	((eq role :technique)
          (unless (equal value (expression-context-current-notation-technique context))
            (setf (expression-context-current-notation-technique context) value)
            (multiple-value-bind (playback mapped-p)
                (expression-playback (expression-context-mapping context) expression context)
              (if mapped-p
-                 ;; A harmonic technique has the same ordinary playback ID;
-                 ;; still emit its new notation when no SoundFlag is needed.
+		 ;; A new semantic label may share an already active mapping.
                  (or playback (staff-text-as-mscx (expression-text expression)))
-               (append playback (staff-text-as-mscx (expression-text expression)))))))
+		 (append playback (staff-text-as-mscx (expression-text expression)))))))
+	
         ((and (eq role :head) (eq placement :note))
          (list (format nil "<head>~A</head>" (mscx-expression-xml-escape value))))
         (rule
@@ -1168,6 +1332,60 @@ Invoke each adapter with its actual note owner; raw note XML stays note-local."
             (loop for note in (om::inside owner)
                   append (owner-expression-descriptions note)))))
 
+(defun expression-persistent-key (expression context)
+  "Playback identity for conflicting instructions on the same staff event."
+  (when (eq (expression-effective-placement expression) :staff)
+    (let* ((raw (getf expression :raw-node))
+           (mapping (expression-context-mapping context))
+           (family (expression-context-family context))
+           (value (canonical-expression-value
+                   (getf expression :value))))
+      (labels
+          ((key (id type)
+             (cond
+               ((or (equal id "ordinary_technique")
+                    (member type '("natural" "open") :test #'equal))
+                '(:ordinary))
+               (id (list :sound-flag id))
+               (type (list :play-tech type)))))
+        (if raw
+            (let ((flag (expression-sound-flag raw))
+                  (type (expression-play-tech-type raw)))
+              (cond
+                ((and flag (expression-node-play-enabled-p flag))
+                 (or (key (expression-playing-technique raw) nil)
+                     (and (mscx-expression-child-text flag "presets")
+                          '(:preset-only))))
+                ((and type
+                      (not (equal type "undefined"))
+                      (expression-node-play-enabled-p raw))
+                 (key nil type))))
+            (when (and mapping
+                       (eq (expression-role expression) :technique)
+                       value)
+              (or (key (instrument-playing-technique
+                        family mapping value)
+                       (instrument-play-tech-type
+                        family mapping value))
+                  (list :unmapped value))))))))
+
+(defun validate-expression-staff-techniques (expressions context)
+  "Reject ambiguous new instructions; raw-only imported XML stays lossless.
+MuseScore takes the first SoundFlag per staff/tick, and processes flags after
+generic annotations. Two distinct persistent intents are not a combination."
+  (let ((keys nil)
+        (generated-p nil))
+    (dolist (expression expressions)
+      (let ((key (expression-persistent-key expression context)))
+        (when key
+          (pushnew key keys :test #'equal)
+          (unless (getf expression :raw-node)
+            (setf generated-p t)))))
+    (when (and generated-p (cdr keys))
+      (error
+       "MSCX: conflicting persistent techniques on one staff event: ~S. Use one technique per event; local articulations may be combined."
+       (reverse keys)))))
+
 (defun expression-extras-as-mscx (owner placement context
                                   &key continuation-p attack-owner)
   "Export all relevant extras for one owner/placement with per-call dedup.
@@ -1176,7 +1394,7 @@ The caller creates a fresh context per part for every export."
   (let* ((*mscx-expression-context* context)
          (placement (expression-placement-key placement))
          (own (if (eq placement :note) (owner-expression-descriptions owner)
-                (chord-expression-descriptions owner)))
+                  (chord-expression-descriptions owner)))
          (inherited (when (and continuation-p attack-owner (not (eq owner attack-owner)))
                       (remove-if-not
                        (lambda (expression)
@@ -1184,7 +1402,9 @@ The caller creates a fresh context per part for every export."
                               (expression-sustains-p expression)))
                        (chord-expression-descriptions attack-owner))))
          (expressions (append own inherited))
-         (seen (make-hash-table :test #'equal)))
+	 (seen (make-hash-table :test #'equal)))
+    (when (eq placement :staff)
+      (validate-expression-staff-techniques expressions context))    
     (loop for expression in expressions
           for signature = (expression-signature expression)
           unless (gethash signature seen)

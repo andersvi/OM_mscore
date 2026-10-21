@@ -19,7 +19,8 @@
            #:register-muse-sounds-family #:resolve-instrument-mappings
            #:find-instrument-mapping #:instrument-vocabulary #:instrument-term
            #:instrument-playing-technique #:instrument-ordinary-value
-           #:muse-sounds-family-id #:muse-sounds-family-name
+           #:instrument-play-tech-type
+	   #:muse-sounds-family-id #:muse-sounds-family-name
            #:muse-sounds-family-vocabulary #:muse-sounds-family-instruments
            #:muse-sounds-family-default-instrument #:muse-sounds-family-ordinary
            #:instrument-mapping-id #:instrument-mapping-name
@@ -34,7 +35,9 @@
            #:mscx-expression-node-as-xml
            #:expression-context-family #:expression-context-mapping
            #:expression-context-instrument #:expression-context-current-technique
+	   #:expression-context-current-play-tech-type
            #:expression-context-current-notation-technique))
+
 
 (in-package :mscx)
 
@@ -82,6 +85,18 @@
 
 (defvar *mscx-muse-sounds-families* (make-hash-table :test #'eq))
 
+;; Generic MuseScore PlayTechAnnotation types (MuseScore 4.7.5).
+;; These are NOT SoundFlag playingTechnique IDs.
+(defparameter *mscx-play-tech-types*
+  '("natural" "pizzicato" "open" "mute" "tremolo"
+    "detache" "martele" "col_legno" "sul_ponticello"
+    "sul_tasto" "vibrato" "legato" "distortion"
+    "overdrive" "harmonics" "jazz_tone"
+    "handbells_swing" "handbells_swing_up"
+    "handbells_swing_down" "handbells_echo_1"
+    "handbells_echo_2" "handbells_damp"
+    "handbells_lv" "handbells_r"))
+
 (defun instrument-name-key (name)
   (when (or (stringp name) (symbolp name))
     (string-downcase
@@ -107,13 +122,33 @@
               (setf (getf (cdr existing) key) (copy-tree value)))
           (setf result (append result (list (copy-tree entry)))))))))
 
+
+
+;;; defun instrument-vocabulary
+
+;; Effective terms for one family/instrument. Availability is not inferred. Each term is
+;;
+;; 	(KEY :text STRING :om-text (ALIASES...)
+;; 	     :role ROLE :placement PLACE
+;; 	     :roles (ROLES...)
+;; 	     :playing-technique SOUND-FLAG-ID
+;; 	     :play-tech-type GENERIC-TYPE
+;; 	     :mscx-notation RULE
+;; 	     :extra-notation (DESCRIPTORS...)
+;; 	     :evidence DATA)
+;;
+;; ROLE/PLACEMENT give the default for native OM text aliases;
+;;
+;; ROLES declares additional explicit uses of the same value,
+;; e.g. harmonic technique and mark.
+;;
+;; Missing or NIL playback mappings retain notation/text.
+;;
+;; Only observed IDs belong in
+;; :playing-technique; :ordinary refers to the known reset term.  :play-tech-type is a separate generic PlayTechAnnotation
+;; route, not a flag.
+
 (defun instrument-vocabulary (family &optional mapping)
-  "Effective terms for one family/instrument. Availability is not inferred.
-Each term is (KEY :text STRING :om-text (ALIASES...) :role ROLE :placement PLACE
-:playing-technique ID
-:mscx-notation RULE :extra-notation (DESCRIPTORS...) :evidence DATA).
-Missing or NIL playback IDs retain notation/text. Only confirmed IDs belong
-in :playing-technique; :ordinary refers to the known ordinary/reset term."
   (when family
     (merge-instrument-vocabulary (muse-sounds-family-vocabulary family)
                                  (and mapping (instrument-mapping-vocabulary mapping)))))
@@ -137,6 +172,12 @@ in :playing-technique; :ordinary refers to the known ordinary/reset term."
                       :playing-technique)))
       (and (stringp id) id))))
 
+(defun instrument-play-tech-type (family mapping value)
+  "Return the separately configured generic PlayTechAnnotation type."
+  (when (and family mapping)
+    (getf (instrument-term family mapping value)
+          :play-tech-type)))
+
 (defun register-muse-sounds-family (family)
   "Register/replace a family without changing exporter or extras adapters."
   (check-type family muse-sounds-family)
@@ -145,10 +186,23 @@ in :playing-technique; :ordinary refers to the known ordinary/reset term."
                            (muse-sounds-family-instruments family)))
       (when mapping
         (check-type mapping instrument-mapping)
-        (dolist (entry (instrument-vocabulary family mapping))
-          (let ((id (getf (cdr entry) :playing-technique)))
-            (unless (or (null id) (stringp id) (eq id :ordinary))
-              (error "MSCX: invalid playingTechnique ID ~S in term ~S." id (car entry)))))
+	
+	(dolist (entry (instrument-vocabulary family mapping))
+	  (let ((id (getf (cdr entry) :playing-technique))
+		(type (getf (cdr entry) :play-tech-type)))
+	    (unless (or (null id)
+			(and (stringp id) (plusp (length id)))
+			(eq id :ordinary))
+	      (error "MSCX: invalid SoundFlag playingTechnique ID ~S in term ~S."
+		     id (car entry)))
+	    (unless (or (null type)
+			(member type *mscx-play-tech-types* :test #'equal))
+	      (error "MSCX: invalid PlayTechAnnotation type ~S in term ~S."
+		     type (car entry)))
+	    (when (and id type)
+	      (error "MSCX: term ~S specifies both a SoundFlag and a PlayTechAnnotation."
+		     (car entry)))))
+	
         (unless (eq mapping (muse-sounds-family-default-instrument family))
           (dolist (name (instrument-mapping-names mapping))
             (let* ((key (instrument-name-key name)) (previous (gethash key seen)))
@@ -189,18 +243,20 @@ This selects mappings; it does not select a sound in the MuseScore mixer."
 (defun instrument-expression-values (family instrument &optional role)
   "Return explicitly classified expression keys for FAMILY and INSTRUMENT.
 ROLE optionally selects a semantic role, e.g. :TECHNIQUE or :ARTICULATION.
-Terms without an explicit :ROLE are omitted; no availability is inferred.
+ROLE may match :ROLE or an explicitly declared member of :ROLES.
+Terms without declared roles are omitted; no availability is inferred.
 An empty result means no matching palette has been declared."
   (let* ((family (resolve-instrument-mappings family))
          (mapping (find-instrument-mapping family instrument)))
     (when (and family instrument (null mapping))
       (error "MSCX: unknown instrument ~S in family ~S."
              instrument (muse-sounds-family-id family)))
-    (loop for (value . properties) in
-				   (instrument-vocabulary family mapping)
-          for declared-role = (getf properties :role)
-          when (and declared-role
-                    (or (null role) (eq role declared-role)))
+    (loop for (value . properties) in (instrument-vocabulary family mapping)
+          for roles = (remove-duplicates
+                       (append (and (getf properties :role)
+                                    (list (getf properties :role)))
+                               (getf properties :roles)))
+          when (and roles (or (null role) (member role roles)))
             collect value)))
 
 (defun choose-instrument-mappings (selection selection-p legacy legacy-p)

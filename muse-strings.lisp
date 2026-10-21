@@ -36,39 +36,62 @@
 ;;;                    on tied segments; :attack restricts it to the attack.
 ;;; Instrument overrides merge by TERM, then by property.
 
+;;; :playing-technique
+;;;   Exact Muse Sounds SoundFlag/playingTechnique value.
+;;;   Persistent sampler-specific playing technique.
+;;;
+;;; :play-tech-type
+;;;   Generic MuseScore PlayTechAnnotation type.
+;;;   Persistent, but NOT a SoundFlag.
+;;;
+;;; :mscx-notation
+;;;   Local notation attached to chord/note/event.
+;;;
+;;; :roles
+;;;   Explicitly supported roles for a semantic term.
+;;;   E.g. :harmonics supports both persistent :technique
+;;;   and local :articulation.
+
+
 (defparameter *muse-strings-vocabulary*
-  '((:arco :text "arco" :om-text ("arco" "ord" "ord." "ordinary" "ordinary_technique")
+  '((:arco :text "arco"
+	   :om-text ("arco" "ord" "ord." "ordinary" "ordinary_technique")
            :playing-technique "ordinary_technique")
-    (:pizz :text "pizzicato" :om-text ("pizz" "pizz." "pizzicato")
+    (:pizz :text "pizzicato"
+	   :om-text ("pizz" "pizz." "pizzicato")
            :playing-technique "pizzicato")
-    (:bartok :text "Bartok" :om-text ("bartok" "bartók" "bartok pizzicato" "snap pizzicato")
+    (:bartok :text "Bartok"
+	     :om-text ("bartok" "bartók" "bartok pizzicato" "snap pizzicato")
              :playing-technique "Bartok")
-    (:col-legno :text "col legno" :om-text ("col legno" "col-legno")
+    (:col-legno :text "col legno"
+		:om-text ("col legno" "col-legno")
                 :playing-technique "Col Legno")
     (:espressivo :text "espressivo" :om-text ("espressivo")
                  :playing-technique "Espressivo")
-    (:sul-pont :text "sul ponticello" :om-text ("sul pont" "sul pont." "sul ponticello" "sul-pont")
+    (:sul-pont :text "sul ponticello"
+	       :om-text ("sul pont" "sul pont." "sul ponticello" "sul-pont")
                :playing-technique "Sul Ponticello")
     (:sul-tasto :text "sul tasto" :om-text ("sul tasto" "sul-tasto")
                 :playing-technique "Sul Tasto")
-    (:non-legato :text "non-legato" :om-text ("non-legato" "non legato")
+    (:non-legato :text "non-legato"
+		 :om-text ("non-legato" "non legato")
                  :playing-technique "non-legato")
     (:non-vibrato :text "senza vibrato" :om-text ("nonvib" "non vibrato" "non-vibrato" "senza vibrato")
                   :playing-technique "nonvib")
-    (:harmonics :text "harm." :om-text ("harm" "harm." "harmonic" "harmonics")
-                :playing-technique :ordinary
-                :extra-notation ((:role :articulation :value :harmonics
-                                  :placement :chord :continuation :sustain))
-                :mscx-notation (:tag "Articulation" :subtype "stringsHarmonic"
-                                :continuation :sustain))
-    (:up-bow :text "up bow" :mscx-notation (:tag "Articulation" :subtype "stringsUpBow"))
-    (:down-bow :text "down bow" :mscx-notation (:tag "Articulation" :subtype "stringsDownBow"))
+    (:harmonics :text "harm."
+		:om-text ("harm" "harm." "harmonic" "harmonics")
+		:play-tech-type "harmonics"
+		:mscx-notation (:tag "Articulation" :subtype "stringsHarmonic" :continuation :sustain))
+    (:up-bow :text "up bow"
+	     :mscx-notation (:tag "Articulation" :subtype "stringsUpBow"))
+    (:down-bow :text "down bow"
+	       :mscx-notation (:tag "Articulation" :subtype "stringsDownBow"))
     (:snap-pizzicato :text "snap pizzicato"
                      :mscx-notation (:tag "Articulation" :subtype "pluckedSnapPizzicatoAbove"))))
 
 ;; 
 ;; Violin 1 Solo palette picked from notation example
-;; 
+;;
 
 (defparameter *muse-strings-violin-1-solo-vocabulary*
   '((:arco        :role :technique :placement :staff)
@@ -80,7 +103,7 @@
     (:sul-tasto   :role :technique :placement :staff)
     (:non-legato  :role :technique :placement :staff)
     (:non-vibrato :role :technique :placement :staff)
-    (:harmonics   :role :technique :placement :staff)
+    (:harmonics :role :technique :placement :staff :roles (:technique :articulation))
 
     (:staccato              :role :articulation :placement :chord)
     (:staccatissimo         :role :articulation :placement :chord)
@@ -97,7 +120,17 @@
     (:unstress              :role :articulation :placement :chord)
     (:up-bow                :role :articulation :placement :chord)
     (:down-bow              :role :articulation :placement :chord)
-    (:snap-pizzicato        :role :articulation :placement :chord))
+    (:snap-pizzicato        :role :articulation :placement :chord)
+
+    (:trill       :role :ornament :placement :chord)
+    (:trill-half  :role :ornament :placement :chord)
+    (:trill-whole :role :ornament :placement :chord)
+    (:tremolo    :role :tremolo :placement :chord)
+    (:tremolo-8  :role :tremolo :placement :chord)
+    (:tremolo-16 :role :tremolo :placement :chord)
+    (:tremolo-32 :role :tremolo :placement :chord)
+    (:tremolo-64 :role :tremolo :placement :chord)
+    )
   "Declared Violin 1 Solo palette from the supplied notation example.
 Technique playback IDs and extra notation are inherited from the family.
 Local notation uses the common semantic notation grammar.
