@@ -1596,16 +1596,17 @@ Microtonal notation policy:
 
 (defmethod! export-mscx ((self voice) &optional (clefs nil) (notation-scale :from-object) (path nil))
   :icon 351
-  :indoc '("a VOICE object"
-           "flat clef list with one entry, e.g. (:g_8); nil uses editor clef"
-           "notation scale: :from-object, or valid OM approx value, e.g. 4, 480.0, 960.0"
+  :indoc '("a VOICE or POLY object"
+           "flat clef list, e.g. (:g :c3 :f); nil uses editor clefs"
+           "notation scale: :from-object or OM approx value, e.g. 4, 480.0, 960.0"
            "a target pathname")
   :initvals '(nil nil :from-object nil)
   :doc "
 Exports <self> to MuseScore MSCX format.
 
-Clefs: a one-entry list of symbols or strings, e.g. (:g_8) or (\"G_8\").
-NIL uses the editor clef, falling back to (:g).
+Clefs: a flat list of symbols or strings, e.g. (:g :c3 :f) or (\"G\" \"C3\" \"F\").
+One entry applies to all voices; otherwise supply one per voice.
+NIL uses editor clefs, falling back to (:g).
 
 Microtonal notation policy:
 - default notation-scale is :from-object
