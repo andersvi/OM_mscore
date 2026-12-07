@@ -1641,3 +1641,14 @@ This separate box can be loaded into a session containing the older EXPORT-MSCX
 box without changing that generic function's optional-input arity."
   (mscx-export self :clefs clefs :notation-scale notation-scale :path path
                     :instrument-mappings instrument-mappings :instruments instruments))
+
+(defmethod score-export ((format (eql 'mscore)) (self poly) params name)
+  (declare (ignore params name))
+  (export-mscx self))
+
+(defmethod export-formats ((self poly))
+  (append (call-next-method) '((mscore "MuseScore"))))
+
+;; (export-formats (mki 'poly))
+
+

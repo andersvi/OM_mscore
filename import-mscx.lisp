@@ -1529,3 +1529,12 @@ instead of silently assigning them to another note."
                    :types '("MuseScore MSCX" "*.mscx" "All Documents" "*.*")))))
     (when file
       (mscx::read-mscx-list (om-list-from-xml-file file)))))
+
+
+(defmethod score-import ((format (eql 'mscore)) object)
+  (let ((name (catch-cancel (om-choose-file-dialog :types '("MuseScore" "*.*mscx"))))
+        (import-obj nil))
+    (when name (import-mscx name))))
+
+(defmethod import-formats ((self poly))
+  (append (call-next-method) '((mscore "MuseScore"))))
