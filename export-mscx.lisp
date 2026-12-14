@@ -1537,7 +1537,8 @@ use only the first clef letter."
 
 (defun write-mscx-file (list path)
   (with-open-file (out path :direction :output
-			    :if-does-not-exist :create :if-exists :supersede)
+			    :if-does-not-exist :create :if-exists :supersede
+			    :external-format :utf-8)
     (loop for line in (mscx::mscx-header) do (format out "~A~%" line))
     (recursive-write-xml out list -1)))
 
