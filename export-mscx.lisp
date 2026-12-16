@@ -1571,7 +1571,7 @@ Omitted or NIL CLEFS defaults to (:G)."
       pathname)))
 
 (defmethod! export-mscx ((self t) &optional (clefs nil) (notation-scale :from-object) (path nil))
-  :icon 351
+  :icon *mscx-icon-id*
   :indoc '("a VOICE or POLY object"
            "flat clef list, e.g. (:g :c3 :f); nil uses editor clefs"
            "notation scale: :from-object or OM approx value, e.g. 4, 480.0, 960.0"
@@ -1596,7 +1596,7 @@ Microtonal notation policy:
                :path path))
 
 (defmethod! export-mscx ((self voice) &optional (clefs nil) (notation-scale :from-object) (path nil))
-  :icon 351
+  :icon *mscx-icon-id*
   :indoc '("a VOICE or POLY object"
            "flat clef list, e.g. (:g :c3 :f); nil uses editor clefs"
            "notation scale: :from-object or OM approx value, e.g. 4, 480.0, 960.0"
@@ -1621,6 +1621,7 @@ Microtonal notation policy:
                :path path))
 
 (defmethod! export-mscx ((self poly) &optional (clefs nil) (notation-scale :from-object) (path nil))
+  :icon *mscx-icon-id*
   (call-next-method))
 
 
@@ -1628,7 +1629,7 @@ Microtonal notation policy:
                                    &optional (clefs '(:g))
                                    (notation-scale :from-object) (path nil)
                                    (instrument-mappings :notation-only) (instruments nil))
-  :icon 351
+  :icon *mscx-icon-id*
   :indoc '("VOICE or POLY"
            "flat clef list: one for all voices, or one per voice, e.g. (:g :c3 :f)"
            "notation scale: :from-object or an OM approx value"

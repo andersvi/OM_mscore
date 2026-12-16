@@ -1518,7 +1518,7 @@ instead of silently assigning them to another note."
 (in-package :om)
 
 (defmethod! import-mscx ((path t))
-  :icon 352
+  :icon *mscx-icon-id*
   :indoc '("MSCX file path")
   :initvals '(nil)
   :doc "Import a MuseScore MSCX file as an OM poly object."

@@ -4,7 +4,7 @@
 (defclass* mscx-file (object-in-box named-object)
   ((contents :initform nil :accessor mscx-contents :accessor contents)
    (pathname :initform nil :accessor mscx-pathname))
-  (:icon 203)
+  (:icon *mscx-file-icon-id*)
   (:documentation "Persistent MuseScore document. SELF accepts a pathname or a convertible object."))
 
 (defclass mscx-file-box (OMBoxEditCall) ())
